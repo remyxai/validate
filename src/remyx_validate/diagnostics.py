@@ -458,3 +458,72 @@ def plan_warnings(d: dict, harness_dir=None, mirror=None, shas=None) -> list:
             + output_contract_warnings(d["run"]["command"])
             + metric_name_warnings(d, text)
             + arm_env_warnings(d, text, mirror, shas))
+
+
+def plan_advisories(d: dict, harness_dir=None, mirror=None, shas=None) -> tuple:
+    """(advisory items, blocking items) for one resolved declaration.
+
+    Advisory items describe what the current tool version noticed about the
+    declaration; they are recorded next to the plan but are NOT part of what
+    the plan digest covers, so improving or rewording a check never silently
+    invalidates an approval. Blocking items are conditions current rules
+    refuse to execute under, re-evaluated from live code at run time for
+    exactly that reason — a plan whose digest matches an approval can still
+    be blocked by a diagnostic that did not exist when it was approved.
+    """
+    text = harness_text(harness_dir)
+    return (plan_warnings(d, harness_dir=harness_dir, mirror=mirror, shas=shas)
+            + held_constant_emission_warnings(d, text),
+            blocking_problems(d, text, mirror, shas))
+
+
+def blocking_problems(d: dict, text: str, mirror=None, shas=None) -> list:
+    """Conditions the current rules refuse to execute under. None exist yet:
+    this is the extension point that keeps blocking re-evaluable at run time
+    instead of frozen into an approved digest."""
+    return []
+
+
+def _emitted_as_key(name: str, text: str) -> bool:
+    """True when the harness text contains the name in a results-emission
+    position: a quoted subscript (results["NAME"]), a dict key ("NAME":), or
+    a .get("NAME") lookup. Anything else — a bare mention or an assignment —
+    does not establish that the emitted results carry it."""
+    n = re.escape(name)
+    subscript = r"""\[\s*["']""" + n + r"""["']\s*\]"""
+    dict_key = r"""["']""" + n + r"""["']\s*:"""
+    get_lookup = r"""\.get\(\s*["']""" + n + r"""["']"""
+    return bool(re.search(subscript, text) or re.search(dict_key, text)
+                or re.search(get_lookup, text))
+
+
+def held_constant_emission_warnings(d: dict, text: str) -> list:
+    """A held-constant (or baseline expectation) named only as a source
+    constant, never emitted as a results key.
+
+    `SEED = 42` in the harness establishes that the harness DECLARES a seed;
+    it does not establish that either measurement arm reported it, which is
+    the only thing the comparison can observe. A held constant must appear as
+    a scalar key in the emitted results or the run ends INCOMPLETE on it
+    (list values cannot be compared across arms either). Static inspection
+    cannot see dynamically built result keys, so this is advisory: if the
+    harness emits the name at runtime, ignore it.
+    """
+    if not text:
+        return []
+    out = []
+    v = d["validity"]
+    names = sorted({name for name in v["held_constant"]}
+                   | {item["metric"] for item in v["baseline_expect"]})
+    for name in names:
+        if any(re.search(r"\b" + re.escape(spelling) + r"\b", text)
+               for spelling in _spellings(name)):
+            if not _emitted_as_key(name, text):
+                out.append(
+                    f"held constant `{name}` is mentioned under the harness but never in "
+                    f"an emission position (a quoted results key like results[\"{name}\"], "
+                    f"{{\"{name}\": ...}} or .get(\"{name}\")). A module constant declares "
+                    "configuration; the comparison can only observe an EMITTED scalar key, "
+                    "equal across arms. If the harness builds result keys dynamically, "
+                    "ignore this; otherwise the run ends INCOMPLETE on it.")
+    return out

@@ -205,6 +205,26 @@ For latency and throughput, the order the two versions run in matters: a warm ca
 
 If the independent sampling unit is an example, results are paired by example ID. If it is a seed, results are paired by seed. With one paired unit there is no estimated interval. Cost and latency can be targets, guardrails or informational metrics. The offline result describes the chosen evaluation setup; measure the effect on live users separately.
 
+## Advisories, blocking, and what an approval covers
+
+A plan has three identities, and they change for different reasons:
+
+| Identity | What it is | When it changes |
+| --- | --- | --- |
+| Build identity | Environment and execution caching (refs, harness tree, image id) | When the build inputs move |
+| Plan identity | What was approved | Only on material changes to measurement, execution or decision criteria |
+| Diagnostic identity | What the verifier noticed | Whenever the tool's checks change |
+
+An approval binds the **plan identity**, expressed as the `plan_digest`. Advisory diagnostics — the `advisories.items` channel — live *next to* the plan, outside the digest:
+
+- **A wording change or a new advisory check does not invalidate an approval** of an unchanged declaration. The advisories recorded on a plan carry `digest_covered: false` and the tool version that produced them, so a plan document states both what was approved and what the current tool would say about it.
+- **The legacy `warnings` list stays inside the digest exactly as it always was.** Plans, approvals and evidence receipts produced before the advisories channel existed verify unchanged; the compat property is tested (`digest(plan minus advisories)` is byte-identical to what older code computed).
+- **Blocking conditions are the deliberate exception.** `advisories.blocking` problems do not change the digest either — but the runner re-evaluates blocking rules from live code after the approval check and refuses to execute (`remyx-validate run` exits 3) even when the digest matches. A validity or safety problem discovered after an approval must not become executable just because the plan text did not change. There are currently no blocking rules in the tool; the channel is the extension point, and the discipline is that a rule moves from advisory to blocking only when running anyway would be worse than not running.
+
+Plan identity and execution eligibility are related but distinct properties: the digest answers "is this what was approved?", the blocking check answers "should this execute now?".
+
+One current advisory illustrates the distinction between declaring and observing: `SEED = 42` in a harness establishes that the harness declares a seed; it does not establish that either arm reported it, which is the only thing a comparison can observe. When a `held_constant` or `baseline_expect` name appears in the harness only as an assignment and never in a results-emission position (a quoted results key), the plan carries an advisory saying so. Static inspection cannot see dynamically built result keys, so this stays advisory — and the runtime comparability check that ends the run `INCOMPLETE` on a missing or non-scalar key is unchanged.
+
 ## Example: PEFT optimizer comparison
 
 We used Validate to evaluate [huggingface/peft#3382](https://github.com/huggingface/peft/pull/3382), a contribution that adds a Riemannian-preconditioned LoRA optimizer. We wanted to see whether the proposed optimizer would reach a lower evaluation loss than AdamW at the same step budget.

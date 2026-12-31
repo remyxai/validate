@@ -214,3 +214,26 @@ def test_a_missing_dependency_points_at_setup(run_scenario):
     assert summary["execution_status"] == "FAILED"
     assert "No module named 'not_a_real_module_xyz'" in summary["detail"]
     assert "Add the missing import to `setup:`" in summary["detail"]
+
+
+def test_w2_result_contract_replay(tmp_path):
+    """Workload-#2's three result-contract iterations, replayed.
+
+    Run 1 cost a full validate execution to discover that held-constant
+    names must be EMITTED by the harness; the assignment-only shape is now
+    an advisory at plan time. Run 2 (emitted as a list rather than a scalar)
+    is NOT statically detectable — the emission position exists — and stays
+    with the mandatory run-time held-constant check.
+    """
+    import os
+    import yaml
+    path = fx.build(tmp_path, "w2-held-constant")
+    warnings = fx.first_declaration_warnings(planmod.build(path))
+    joined = "\n".join(warnings)
+    assert "AC3_SEEDS" in joined and "RUNTIME_REPS" in joined
+    assert all("emission position" in w for w in warnings if "AC3_SEEDS" in w
+               or "RUNTIME_REPS" in w)
+    # the control: genuinely emitted scalars stay silent (no false positive)
+    good = fx.build(tmp_path, "w2-held-constant-emitted")
+    assert not any("emission position" in w
+                   for w in fx.first_declaration_warnings(planmod.build(good)))

@@ -73,6 +73,33 @@ budget:
 """
 
 # name -> (iteration it failed, what went wrong, edits to the base declaration)
+# Workload-#2 result-contract shapes: held constants declared in the
+# declaration but present in the harness only as module constants
+# (assignment is not emission), or genuinely emitted as scalars.
+W2_CONSTANTS = "\nAC3_SEEDS = (11, 29, 47)\nRUNTIME_REPS = 20\nAC1_SHIFT = 2.5\n"
+W2_EMITTED = W2_CONSTANTS + (
+    '\nextra = {}\n'
+    'extra["AC3_SEEDS"] = len(AC3_SEEDS)\n'
+    'extra["RUNTIME_REPS"] = RUNTIME_REPS\n'
+    'extra["AC1_SHIFT"] = AC1_SHIFT\n'
+    'print(json.dumps(extra))\n'
+)
+
+
+def _w2_project(dest, harness_extra):
+    import yaml
+    path = demo.create(os.path.join(dest, "w2"), BASE_SCENARIO, protocol=False)
+    with open(os.path.join(os.path.dirname(path), "harness", "eval.py"), "a",
+              encoding="utf-8") as fh:
+        fh.write(harness_extra)
+    with open(path, encoding="utf-8") as fh:
+        doc = yaml.safe_load(fh)
+    doc["validity"]["held_constant"] = ["AC3_SEEDS", "RUNTIME_REPS", "AC1_SHIFT"]
+    with open(path, "w", encoding="utf-8") as fh:
+        yaml.safe_dump(doc, fh)
+    return path
+
+
 SHAPES = {
     "known-good": dict(
         iteration=0,
@@ -116,6 +143,10 @@ SHAPES = {
 
 def build(dest: str, shape: str) -> str:
     """One demo project with one failure shape applied. Returns impact.yaml."""
+    if shape == "w2-held-constant":
+        return _w2_project(dest, W2_CONSTANTS)
+    if shape == "w2-held-constant-emitted":
+        return _w2_project(dest, W2_EMITTED)
     if shape not in SHAPES:
         raise ValueError(f"unknown shape {shape!r}; choose from {', '.join(SHAPES)}")
     path = demo.create(os.path.join(dest, shape), BASE_SCENARIO, protocol=False)
@@ -139,6 +170,9 @@ def build(dest: str, shape: str) -> str:
 
 
 def first_declaration_warnings(plan: dict) -> list:
-    """The warnings the new checks add, apart from the plan's own."""
-    markers = ("setup step", "run/command", "is named nowhere under the harness", "W#1")
-    return [w for w in plan.get("warnings", []) if any(m in w for m in markers)]
+    """The advisory diagnostics the new checks add, apart from the plan's own
+    warnings (advisories live beside the digest-covered plan, not in it)."""
+    markers = ("setup step", "run/command", "is named nowhere under the harness",
+               "W#1", "emission position")
+    advisories = (plan.get("advisories") or {}).get("items", [])
+    return [w for w in advisories if any(m in w for m in markers)]

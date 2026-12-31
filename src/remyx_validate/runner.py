@@ -44,6 +44,15 @@ class Runner:
     def run(self) -> dict:
         plan = planmod.build(self.decl_path)
         approval = planmod.require_approved(self.project, plan)
+        # Blocking conditions are re-evaluated from CURRENT rules even when
+        # the digest matches an approval: a diagnostic that did not exist
+        # when the plan was approved must not be bypassed by digest equality
+        # (advisories are digest-exempt by design; blocking never is).
+        blocking = (plan.get("advisories") or {}).get("blocking") or []
+        if blocking:
+            raise planmod.Blocked(
+                "current diagnostic rules block this declaration: "
+                + "; ".join(blocking[:5]), plan, blocking)
         self.plan, self.d = plan, plan["declaration"]
         self.backend = backends.get(self.d["execution"])
         self.m = self.d.get("measurement")
