@@ -108,6 +108,40 @@ Run a command that reports metrics. For per-example metrics, keep the same examp
 
 A final `METRICS_JSON={...}` line or a flat metric map is also supported. See the [worked PEFT example](examples/peft-riemannian/) for a complete harness and declaration.
 
+### What `plan` catches before anything runs
+
+A first declaration usually fails on the same four things, and none of them is a spec violation, so `plan` reports each as a warning for you to read before approving:
+
+- a `setup:` step that installs from, or runs out of, a path a later step clones or creates — setup runs top to bottom, once per arm, in a fresh checkout and an empty `{env}`;
+- a `run:` command that writes results anywhere but `$VALIDATE_OUTPUT_DIR` (say `--out {env}/results.json`) — the comparison only reads `$VALIDATE_OUTPUT_DIR/results.json` or a final `METRICS_JSON=` line, and files written into `{env}` stay in the cached environment for later runs;
+- a declared metric, control or witness named nowhere under `harness/` — the run would finish and only then report `missing_metric`;
+- an arm variable that differs between the arms but nothing reads.
+
+The last one is worth a second look, because nothing else catches it:
+
+```yaml
+# W#1: both arms run the same code, and the comparison reports it as a result
+arms:
+  baseline: {env: {MCBDSC_IMPL: fork}}
+  candidate: {env: {MCBDSC_IMPL: torchuq}}
+run:
+  command: "{env}/venv/bin/python {harness}/eval.py --impl fork"   # decides what the arms were for
+```
+
+The two arms differ only by their variables. If a variable nothing reads is the only difference, the run measures the baseline against itself and reports it like any other outcome. Reference the variable in the command (`--impl "$MCBDSC_IMPL"`), read it in the harness, or drop it.
+
+Two more things only show up when code runs, so the failure message says what to do: a missing dependency (`ModuleNotFoundError` — the runner installs only what `setup:` lists, and a package's own dependencies are not pulled in with it), and installing a cloned checkout without `-e`/`--editable`, which builds a one-time copy instead of the code you are comparing.
+
+Dependencies that may not resolve at all — a CPU-only wheel index with no build for your Python, for instance — are cheapest to catch with a dry run as the first setup step, before anything is half-built:
+
+```yaml
+setup:
+  - uv pip install --dry-run --python {env}/venv/bin/python torch==2.15.0 --index-url https://download.pytorch.org/whl/cpu
+  - uv pip install --python {env}/venv/bin/python torch==2.15.0 --index-url https://download.pytorch.org/whl/cpu
+```
+
+Nothing is locked either way: pin versions in the setup commands or a lockfile for a repeatable environment. And if the two arms turn out to report different metrics, the run now stops after the first sequence instead of running every attempt and reporting `missing_metric` at the end.
+
 ### Review the plan, then run
 
 ```bash
@@ -170,6 +204,26 @@ The execution status tells you whether the run finished. Validity checks tell yo
 For latency and throughput, the order the two versions run in matters: a warm cache can give whichever runs second a head start. So for any timing criterion Validate runs every seed in both orders by default, starts each timed attempt in a new process with empty cache directories, and reports the change measured in each order next to the list of attempts in the order they ran. If the two orders disagree by more than the tolerance you declared, that criterion is not assessed. This controls run order and the caches the runner owns. It does not clear the OS page cache or control other load on the machine, and every report lists what was not controlled. See [Comparing latency and throughput](docs/MEASUREMENT.md).
 
 If the independent sampling unit is an example, results are paired by example ID. If it is a seed, results are paired by seed. With one paired unit there is no estimated interval. Cost and latency can be targets, guardrails or informational metrics. The offline result describes the chosen evaluation setup; measure the effect on live users separately.
+
+## Advisories, blocking, and what an approval covers
+
+A plan has three identities, and they change for different reasons:
+
+| Identity | What it is | When it changes |
+| --- | --- | --- |
+| Build identity | Environment and execution caching (refs, harness tree, image id) | When the build inputs move |
+| Plan identity | What was approved | Only on material changes to measurement, execution or decision criteria |
+| Diagnostic identity | What the verifier noticed | Whenever the tool's checks change |
+
+An approval binds the **plan identity**, expressed as the `plan_digest`. Advisory diagnostics — the `advisories.items` channel — live *next to* the plan, outside the digest:
+
+- **A wording change or a new advisory check does not invalidate an approval** of an unchanged declaration. The advisories recorded on a plan carry `digest_covered: false` and the tool version that produced them, so a plan document states both what was approved and what the current tool would say about it.
+- **The legacy `warnings` list stays inside the digest exactly as it always was.** Plans, approvals and evidence receipts produced before the advisories channel existed verify unchanged; the compat property is tested (`digest(plan minus advisories)` is byte-identical to what older code computed).
+- **Blocking conditions are the deliberate exception.** `advisories.blocking` problems do not change the digest either — but the runner re-evaluates blocking rules from live code after the approval check and refuses to execute (`remyx-validate run` exits 3) even when the digest matches. A validity or safety problem discovered after an approval must not become executable just because the plan text did not change. There are currently no blocking rules in the tool; the channel is the extension point, and the discipline is that a rule moves from advisory to blocking only when running anyway would be worse than not running.
+
+Plan identity and execution eligibility are related but distinct properties: the digest answers "is this what was approved?", the blocking check answers "should this execute now?".
+
+One current advisory illustrates the distinction between declaring and observing: `SEED = 42` in a harness establishes that the harness declares a seed; it does not establish that either arm reported it, which is the only thing a comparison can observe. When a `held_constant` or `baseline_expect` name appears in the harness only as an assignment and never in a results-emission position (a quoted results key), the plan carries an advisory saying so. Static inspection cannot see dynamically built result keys, so this stays advisory — and the runtime comparability check that ends the run `INCOMPLETE` on a missing or non-scalar key is unchanged.
 
 ## Example: PEFT optimizer comparison
 

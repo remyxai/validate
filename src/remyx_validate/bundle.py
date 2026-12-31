@@ -27,7 +27,8 @@ import sys
 import tarfile
 import tempfile
 
-from . import SPEC_VERSION, __version__, compare, declaration as decl, report, schedule
+from . import (SPEC_VERSION, __version__, compare, declaration as decl, plan as planmod,
+                 report, schedule)
 from .canonical import canonical_json, digest, sha256_file, tree_digest
 
 EXCLUDED = ("status.json", "status.json.tmp", "checksums.json", "decisions.jsonl")
@@ -338,7 +339,7 @@ def _verify_dir(run_dir: str) -> dict:
 def _check_identities(problems, evidence, manifest, declared, resolved, observations, run_dir):
     plan, ex, change = manifest["plan"], evidence["execution"], evidence["change"]
     say = problems.append
-    plan_digest = digest({k: v for k, v in plan.items() if k != "plan_digest"})
+    plan_digest = digest(planmod.digest_covered(plan))
     if not (plan_digest == plan.get("plan_digest") == ex["plan_digest"]):
         say("plan_digest does not match the plan in manifest.json")
     if manifest["approval"].get("plan_digest") != ex["plan_digest"]:

@@ -117,6 +117,11 @@ def render_plan(plan: dict, approved, drift=None) -> str:
     ]
     for text in plan.get("warnings", []):
         lines += ["", "  WARNING  " + text]
+    advisories = plan.get("advisories") or {}
+    for text in advisories.get("items", []):
+        lines += ["", "  advisory " + text]
+    for text in advisories.get("blocking", []):
+        lines += ["", "  BLOCKING " + text]
     for text in plan.get("reproducibility", []):
         lines += ["", "  note     " + text]
     if drift:
@@ -435,6 +440,14 @@ def cmd_run(args):
     try:
         summary = runmod.Runner(path, log=(lambda m: None) if quiet else
                                 (lambda m: print(m, file=sys.stderr))).run()
+    except planmod.Blocked as exc:
+        planmod.save(decl.project_dir(path), exc.plan)
+        raise CliError(f"Refusing to run: {exc}.\n\nBlocking conditions are "
+                       "evaluated from the CURRENT diagnostic rules even when "
+                       "the plan digest matches an approval — fix the "
+                       "declaration, not the approval.",
+                       code=3, payload={"plan_digest": exc.plan["plan_digest"],
+                                        "blocking": exc.blocking})
     except planmod.NotApproved as exc:
         planmod.save(decl.project_dir(path), exc.plan)
         text = f"Refusing to run: {exc}."

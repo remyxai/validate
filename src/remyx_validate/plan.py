@@ -10,7 +10,7 @@ import os
 import shutil
 import subprocess
 
-from . import SPEC_VERSION, __version__, declaration as decl, gitops
+from . import SPEC_VERSION, __version__, declaration as decl, diagnostics, gitops
 from .backends.local import BASE_ENV as LOCAL_BASE_ENV
 from .canonical import digest, now_iso, sha256_file, tree_digest
 
@@ -24,6 +24,16 @@ class NotApproved(PlanError):
         super().__init__(message)
         self.plan = plan
         self.drift = drift or []
+
+
+class Blocked(PlanError):
+    """Current diagnostic rules refuse to execute this declaration, even
+    though its digest matches an approval (blocking is re-evaluated live)."""
+
+    def __init__(self, message, plan, blocking=None):
+        super().__init__(message)
+        self.plan = plan
+        self.blocking = blocking or []
 
 
 def state_dir(project: str) -> str:
@@ -174,7 +184,23 @@ def build(decl_path: str) -> dict:
                               + ("2 orders x 2 arms" if m["design"] == "crossover" else "2 arms")
                               + ". A retry re-runs both arms of the affected sequence."),
         })
-    plan["plan_digest"] = digest(plan)
+    # Advisory diagnostics are recorded NEXT TO the plan but are not part of
+    # what the digest covers: they describe what the CURRENT tool version
+    # noticed about an unchanged declaration, so a wording change or a new
+    # check must not silently invalidate an approval. The legacy `warnings`
+    # above stay inside the digest exactly as they always were (compat with
+    # every plan and approval produced before this channel existed). Blocking
+    # conditions — currently none, the channel is the extension point — are
+    # re-evaluated from current rules at run time regardless of the digest.
+    advisory_items, blocking_items = diagnostics.plan_advisories(
+        d, harness_dir=hdir, mirror=mirror, shas=shas)
+    plan["advisories"] = {
+        "items": advisory_items,
+        "blocking": blocking_items,
+        "generated_by": __version__,
+        "digest_covered": False,
+    }
+    plan["plan_digest"] = digest(digest_covered(plan))
     return plan
 
 
@@ -237,9 +263,17 @@ def find_saved(project: str, prefix: str) -> str:
     return hits[0]
 
 
+def digest_covered(plan: dict) -> dict:
+    """The projection of a plan that its digest covers. Advisory diagnostics
+    are excluded: they carry what the CURRENT tool noticed, not what was
+    approved (historical plans without an `advisories` key are unchanged)."""
+    return {k: v for k, v in plan.items()
+            if k not in ("plan_digest", "advisories")}
+
+
 def approve(project: str, plan_digest: str, approver: str = "") -> dict:
     plan = load_saved(project, plan_digest)
-    if digest({k: v for k, v in plan.items() if k != "plan_digest"}) != plan_digest:
+    if digest(digest_covered(plan)) != plan_digest:
         raise PlanError("saved plan does not match its digest; re-run `plan`")
     record = {
         "plan_digest": plan_digest,

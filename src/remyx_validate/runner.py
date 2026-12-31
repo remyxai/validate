@@ -16,8 +16,8 @@ import stat
 import subprocess
 import time
 
-from . import (backends, bundle, collect, compare, declaration as decl, gitops, isolation,
-               plan as planmod, schedule)
+from . import (backends, bundle, collect, compare, declaration as decl, diagnostics, gitops,
+               isolation, plan as planmod, schedule)
 from .backends import Job
 from .canonical import new_run_id, now_iso, tree_digest
 
@@ -37,12 +37,22 @@ class Runner:
         self.cost_usd = None
         self.protocol = None
         self.owned_caches = set()
+        self.comparability = ""
 
     # ── lifecycle ─────────────────────────────────────────────────────────
 
     def run(self) -> dict:
         plan = planmod.build(self.decl_path)
         approval = planmod.require_approved(self.project, plan)
+        # Blocking conditions are re-evaluated from CURRENT rules even when
+        # the digest matches an approval: a diagnostic that did not exist
+        # when the plan was approved must not be bypassed by digest equality
+        # (advisories are digest-exempt by design; blocking never is).
+        blocking = (plan.get("advisories") or {}).get("blocking") or []
+        if blocking:
+            raise planmod.Blocked(
+                "current diagnostic rules block this declaration: "
+                + "; ".join(blocking[:5]), plan, blocking)
         self.plan, self.d = plan, plan["declaration"]
         self.backend = backends.get(self.d["execution"])
         self.m = self.d.get("measurement")
@@ -215,7 +225,8 @@ class Runner:
                     last = self.attempts[-1]
                     kind = "TIMEOUT" if last["status"] == "timeout" else "FAILED"
                     return kind, (f"{arm} seed {seed}: {last['status']} after "
-                                  f"{retries + 1} attempt(s), retry limit reached")
+                                  f"{retries + 1} attempt(s), retry limit reached"
+                                  + self._failure_hint(last))
         return "COMPLETED", ""
 
     def _guarded_attempt(self, arm, seed, attempt_no, slot=None):
@@ -227,6 +238,10 @@ class Runner:
             return None, ("BUDGET_EXCEEDED",
                           f"wall-clock cap of {self.d['budget']['max_wall_s']}s reached")
         status = self._attempt(arm, seed, attempt_no, slot)
+        if status == "ok" and self.comparability:
+            # Both arms have reported by now and they do not report the same
+            # things. Every later attempt would repeat that, so stop here.
+            return None, ("FAILED", self.comparability)
         cap = self.d["budget"].get("max_cost_usd")
         if cap is not None and self.cost_usd is not None and self.cost_usd > cap:
             return None, ("BUDGET_EXCEEDED", f"reported spend ${self.cost_usd:.4f} is over "
@@ -267,8 +282,15 @@ class Runner:
                 slot = group[0]
                 return kind, (f"seed {slot['seed']} replicate {slot['replicate']} sequence "
                               f"{slot['sequence']}: {last['arm']} {last['status']} after "
-                              f"{retries + 1} attempt(s) at the sequence, retry limit reached")
+                              f"{retries + 1} attempt(s) at the sequence, retry limit reached"
+                              + self._failure_hint(last))
         return "COMPLETED", ""
+
+    def _failure_hint(self, record: dict) -> str:
+        """What the failed attempt's own log and command suggest, appended to
+        the failure detail instead of leaving the reader to open the log."""
+        return diagnostics.failure_hint(self.d["run"]["command"],
+                                        os.path.join(self.run_dir, record["log"]))
 
     def _discard(self, records):
         gone = set()
@@ -306,7 +328,9 @@ class Runner:
                                     self._remaining(), {})
                 if res.status != "ok":
                     rel = os.path.relpath(os.path.join(out, "log.txt"), self.run_dir)
-                    return False, f"setup step {i} {res.status} on {arm} (exit {res.exit_code}); see {rel}"
+                    return False, (f"setup step {i} {res.status} on {arm} (exit {res.exit_code}); "
+                                  f"see {rel}"
+                                  + diagnostics.failure_hint(command, os.path.join(out, "log.txt")))
             changed = gitops.tracked_changes(repo)
             if changed:
                 return False, (f"setup modified tracked files on {arm} ({changed[0]}"
@@ -490,7 +514,35 @@ class Runner:
                     record["reported_cost_usd"] = sum(spend)
                     self.cost_usd = (self.cost_usd or 0.0) + sum(spend)
         self.attempts.append(record)
+        self._check_comparable()
         return record["status"]
+
+    def _check_comparable(self) -> None:
+        """Fail fast when the two arms report different result schemas.
+
+        A criterion or control metric that one arm reports and the other does
+        not can never be paired, so the comparison is INCOMPLETE whatever else
+        the run measures. That is judged as soon as both arms have reported
+        once — the first sequence of the schedule — instead of after every
+        attempt has run.
+        """
+        if self.comparability:
+            return
+        seen = {arm: {o["metric"] for o in self.observations if o["arm"] == arm} for arm in ARMS}
+        if not all(seen.values()):
+            return
+        for metric, what in sorted(diagnostics.declared_metrics(self.d, gating_only=True).items()):
+            reporting = [arm for arm in ARMS if metric in seen[arm]]
+            if len(reporting) != 1:
+                continue
+            silent = ARMS[0] if reporting[0] == ARMS[1] else ARMS[1]
+            planned = len(self.plan["schedule"]) if self.m else 2 * len(self.d["method"]["seeds"])
+            self.comparability = (
+                f"incomparable results: `{metric}` ({what}) is reported by the {reporting[0]} arm and "
+                f"not by the {silent}. The two arms emit different result schemas, so the metric can "
+                f"never be paired; stopped after {len(self.attempts)} of {planned} measured attempts "
+                "instead of running the rest. Run one attempt of each arm by hand with $VALIDATE_ARM "
+                "set and compare what they report")
 
     # ── integrity ─────────────────────────────────────────────────────────
 
