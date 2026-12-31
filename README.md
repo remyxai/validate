@@ -108,6 +108,40 @@ Run a command that reports metrics. For per-example metrics, keep the same examp
 
 A final `METRICS_JSON={...}` line or a flat metric map is also supported. See the [worked PEFT example](examples/peft-riemannian/) for a complete harness and declaration.
 
+### What `plan` catches before anything runs
+
+A first declaration usually fails on the same four things, and none of them is a spec violation, so `plan` reports each as a warning for you to read before approving:
+
+- a `setup:` step that installs from, or runs out of, a path a later step clones or creates — setup runs top to bottom, once per arm, in a fresh checkout and an empty `{env}`;
+- a `run:` command that writes results anywhere but `$VALIDATE_OUTPUT_DIR` (say `--out {env}/results.json`) — the comparison only reads `$VALIDATE_OUTPUT_DIR/results.json` or a final `METRICS_JSON=` line, and files written into `{env}` stay in the cached environment for later runs;
+- a declared metric, control or witness named nowhere under `harness/` — the run would finish and only then report `missing_metric`;
+- an arm variable that differs between the arms but nothing reads.
+
+The last one is worth a second look, because nothing else catches it:
+
+```yaml
+# W#1: both arms run the same code, and the comparison reports it as a result
+arms:
+  baseline: {env: {MCBDSC_IMPL: fork}}
+  candidate: {env: {MCBDSC_IMPL: torchuq}}
+run:
+  command: "{env}/venv/bin/python {harness}/eval.py --impl fork"   # decides what the arms were for
+```
+
+The two arms differ only by their variables. If a variable nothing reads is the only difference, the run measures the baseline against itself and reports it like any other outcome. Reference the variable in the command (`--impl "$MCBDSC_IMPL"`), read it in the harness, or drop it.
+
+Two more things only show up when code runs, so the failure message says what to do: a missing dependency (`ModuleNotFoundError` — the runner installs only what `setup:` lists, and a package's own dependencies are not pulled in with it), and installing a cloned checkout without `-e`/`--editable`, which builds a one-time copy instead of the code you are comparing.
+
+Dependencies that may not resolve at all — a CPU-only wheel index with no build for your Python, for instance — are cheapest to catch with a dry run as the first setup step, before anything is half-built:
+
+```yaml
+setup:
+  - uv pip install --dry-run --python {env}/venv/bin/python torch==2.15.0 --index-url https://download.pytorch.org/whl/cpu
+  - uv pip install --python {env}/venv/bin/python torch==2.15.0 --index-url https://download.pytorch.org/whl/cpu
+```
+
+Nothing is locked either way: pin versions in the setup commands or a lockfile for a repeatable environment. And if the two arms turn out to report different metrics, the run now stops after the first sequence instead of running every attempt and reporting `missing_metric` at the end.
+
 ### Review the plan, then run
 
 ```bash

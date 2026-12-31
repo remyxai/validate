@@ -10,7 +10,7 @@ import os
 import shutil
 import subprocess
 
-from . import SPEC_VERSION, __version__, declaration as decl, gitops
+from . import SPEC_VERSION, __version__, declaration as decl, diagnostics, gitops
 from .backends.local import BASE_ENV as LOCAL_BASE_ENV
 from .canonical import digest, now_iso, sha256_file, tree_digest
 
@@ -125,6 +125,7 @@ def build(decl_path: str) -> dict:
         if len(seeds) < 2 and d["method"]["unit"] == "seed":
             warnings.append("One seed gives one independent unit: no interval can be computed "
                             "for the treatment effect or the order effect.")
+    warnings += diagnostics.plan_warnings(d, harness_dir=hdir, mirror=mirror, shas=shas)
     plan = {
         "spec_version": SPEC_VERSION,
         "kind": "plan",
